@@ -15,6 +15,8 @@ scripts/atualizar-nextcloud.sh --ate 35
 
 Para cada major entre o instalado e o destino, ele:
 
+0. sobe antes para a **última versão de manutenção do major instalado** (ex.: 30.0.4 → 30.0.x mais nova), como
+   pede o procedimento oficial;
 1. faz o dump do banco com modo de manutenção (`scripts/dump-db.sh --manutencao`);
 2. troca `NC_IMAGE_TAG` para `<major>-fpm` (a última versão daquele major), baixa a imagem e roda `./setup.sh`;
 3. espera o `occ status` mostrar o novo major, fora de manutenção e sem upgrade pendente (até 1 h por degrau);
@@ -29,8 +31,9 @@ também no storage. Separe uma janela: em instância média, cada degrau leva de
 
 **Se um degrau falhar:** o script para naquele major com o log do app. Veja
 [PROBLEMAS-COMUNS.md](PROBLEMAS-COMUNS.md) (seção "Manutenção e atualização") antes de tentar de novo. Voltar para o major anterior **não**
-funciona só trocando a tag (o banco já foi migrado): o caminho é restaurar o snapshot ou o dump daquele degrau
-(`NC_BACKUP_DIR/manual/`) junto com uma cópia do `NC_HTML_DIR`.
+funciona só trocando a tag (o banco já foi migrado): o caminho é restaurar o snapshot, ou o dump daquele degrau
+(`NC_BACKUP_DIR/manual/`) **num banco recriado do zero** ([BACKUP-RESTAURACAO.md](BACKUP-RESTAURACAO.md)) junto com
+uma cópia do `NC_HTML_DIR` e a tag anterior no `.env`.
 
 ### Manual (um degrau)
 

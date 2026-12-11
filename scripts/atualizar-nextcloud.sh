@@ -4,7 +4,8 @@
 # =============================================================================
 #
 #  O Nextcloud não pula versão major (30 -> 35 são cinco atualizações). Este script
-#  faz a escada inteira, e em cada degrau:
+#  faz a escada inteira. O primeiro degrau é a última versão de manutenção do major
+#  instalado (ex.: 30.0.4 -> 30.0.17), como pede o procedimento oficial. Em cada degrau:
 #    1. dump do banco com modo de manutenção (scripts/dump-db.sh --manutencao)
 #    2. NC_IMAGE_TAG=<major>-fpm no .env, pull e ./setup.sh (que sobe o container;
 #       o entrypoint da imagem roda o "occ upgrade")
@@ -54,21 +55,29 @@ envset() {
 }
 envget() { sed -n "s/^$1=//p" .env | tail -1 | tr -d '"'; }
 
-# Campo do occ status --output=json (sem depender de jq)
+# Campo do occ status --output=json, sem jq nem python no host. Booleanos: true/false.
 status_campo() {
-  occ status --output=json 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null || true
+  occ status --output=json 2>/dev/null | grep -o "\"$1\":[^,}]*" | head -1 | cut -d: -f2- | tr -d '"' || true
 }
 
-# Espera o Nextcloud estar no major $1, instalado, fora de manutenção e sem upgrade pendente
+# Versão que vem DENTRO da imagem (a que o entrypoint vai instalar)
+versao_imagem() {
+  docker compose exec -T app php -r 'include "/usr/src/nextcloud/version.php"; echo $OC_VersionString;' 2>/dev/null || true
+}
+
+# Espera o Nextcloud instalado ser exatamente a versão da imagem (major $1), fora de
+# manutenção e sem upgrade pendente. Comparar com a imagem evita dar "pronto" antes de o
+# entrypoint copiar o código novo (o version.php antigo ainda estaria em /var/www/html).
 esperar_major() {
-  local alvo="$1" inicio v manut pend
+  local alvo="$1" inicio v img manut pend
   inicio=$(date +%s)
   echo "Aguardando o Nextcloud $alvo terminar de subir/atualizar (até $((ESPERA_MAX / 60)) min)..."
   while true; do
     v="$(status_campo versionstring)"
+    img="$(versao_imagem)"
     manut="$(status_campo maintenance)"
     pend="$(status_campo needsDbUpgrade)"
-    if [[ "${v%%.*}" == "$alvo" && "$manut" == "False" && "$pend" == "False" ]]; then
+    if [[ -n "$img" && "${img%%.*}" == "$alvo" && "$v" == "$img" && "$manut" == "false" && "$pend" == "false" ]]; then
       echo "Nextcloud $v pronto."
       return 0
     fi
@@ -86,15 +95,15 @@ docker compose ps --status running --services 2>/dev/null | grep -qx app \
 ATUAL_V="$(status_campo versionstring)"
 [[ -n "$ATUAL_V" ]] || die "não consegui ler a versão pelo occ status"
 ATUAL="${ATUAL_V%%.*}"
-[[ "$(status_campo maintenance)" == "False" ]] || die "o Nextcloud está em modo de manutenção: resolva antes (docs/PROBLEMAS-COMUNS.md)"
-[[ "$(status_campo needsDbUpgrade)" == "False" ]] || die "há um upgrade pendente: rode occ upgrade antes"
+[[ "$(status_campo maintenance)" == "false" ]] || die "o Nextcloud está em modo de manutenção: resolva antes (docs/PROBLEMAS-COMUNS.md)"
+[[ "$(status_campo needsDbUpgrade)" == "false" ]] || die "há um upgrade pendente: rode occ upgrade antes"
 
-if (( ATUAL >= ATE )); then
+if (( ATUAL > ATE )); then
   echo "Instalado: $ATUAL_V. Nada a fazer para --ate $ATE."
   exit 0
 fi
 
-echo "Instalado: $ATUAL_V. Plano: $(seq -s ' -> ' "$ATUAL" "$ATE")"
+echo "Instalado: $ATUAL_V. Plano: última ${ATUAL}.x -> $(seq -s ' -> ' "$((ATUAL + 1))" "$ATE" 2>/dev/null)"
 echo "Apps desabilitados antes de começar (para comparar no fim):"
 occ app:list --disabled | sed 's/^/  /' || true
 if [[ -t 0 ]]; then
@@ -103,9 +112,14 @@ if [[ -t 0 ]]; then
 fi
 
 # --- Escada ---------------------------------------------------------------------
-for (( M = ATUAL + 1; M <= ATE; M++ )); do
+# M == ATUAL: última versão de manutenção do major instalado; depois, um major por vez.
+for (( M = ATUAL; M <= ATE; M++ )); do
   echo
-  echo "=================== Nextcloud $((M - 1)) -> $M ==================="
+  if (( M == ATUAL )); then
+    echo "=================== Nextcloud $ATUAL_V -> última $M.x ==================="
+  else
+    echo "=================== Nextcloud $((M - 1)) -> $M ==================="
+  fi
   TAG_ANTERIOR="$(envget NC_IMAGE_TAG)"
 
   [[ $DUMP -eq 1 ]] && scripts/dump-db.sh --manutencao

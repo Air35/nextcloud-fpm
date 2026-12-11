@@ -88,20 +88,27 @@ dir_userdata() { caminho NC_USERDATA_DIR ./data/nextcloud/data; }
 
 # Garante que a pasta existe. Relativa (dentro do projeto): cria. Absoluta: só cria a
 # subpasta se a base existir; a base em si (unidade montada) tem de existir.
+# Modo explícito (o umask 077 do script deixaria 700 e os containers que não rodam como o
+# dono - nginx, Collabora, db-backup - não entrariam). Só ajusta pasta que acabou de criar.
 garantir_pasta() {
-  local var="$1" dir="$2" original
+  local var="$1" dir="$2" modo="${3:-755}" original
   original="$(envget "$var")"
-  if [[ -z "$original" || "$original" != /* ]]; then
-    mkdir -p "$dir"
-  elif [[ ! -d "$dir" ]]; then
+  [[ -d "$dir" ]] && return 0
+  if [[ -n "$original" && "$original" == /* ]]; then
     [[ -d "$(dirname "$dir")" ]] || die "$var: $(dirname "$dir") não existe. A unidade está montada?"
-    mkdir -p "$dir"
   fi
+  (umask 022 && mkdir -p "$dir")
+  chmod "$modo" "$dir"
 }
 
 # Versão instalada (ex.: 30.0.4), lida do version.php da instância. Vazio se não há instância.
 versao_instalada() {
-  local f; f="$(dir_html)/version.php"
+  local d f; d="$(dir_html)"; f="$d/version.php"
+  # Pasta existe mas não dá para entrar: sem isso a instância pareceria nova (senhas novas,
+  # sem trava de versão). Melhor parar.
+  if [[ -d "$d" && ! -x "$d" ]]; then
+    die "sem permissão para ler $d (pasta do www-data). Rode o setup.sh como root (sudo)."
+  fi
   [[ -e "$f" ]] || return 0
   [[ -r "$f" ]] || die "existe $f mas não consigo lê-lo (permissão). Rode como um usuário que leia a pasta de dados."
   sed -n "s/^\$OC_VersionString = '\([^']*\)'.*/\1/p" "$f"
@@ -237,6 +244,11 @@ Criado .env a partir de $ae.
 
 Siga docs/MIGRACAO-APACHE.md: o stack apache precisa estar derrubado (docker compose
 down LÁ) antes de rodar ./setup.sh de novo AQUI.
+
+ATENÇÃO: os dois projetos usam COMPOSE_PROJECT_NAME=$(envget COMPOSE_PROJECT_NAME). Depois da
+migração, NÃO rode docker compose em $origem: agiria sobre os containers do FPM. Na janela,
+depois do 'docker compose down' de lá, renomeie o .env de lá (mv .env .env.migrado-para-fpm)
+para o compose do apache falhar de propósito.
 FIM
 }
 
@@ -322,6 +334,18 @@ for k in "${OBRIGATORIAS[@]}"; do
   fi
 done
 [[ "$(envget NC_DOMAIN)" == "$EXEMPLO_DOMINIO" ]] && die "NC_DOMAIN ainda é o valor de exemplo: edite o .env"
+
+# Segredos: sem caracteres que o compose interpreta no .env ($, #, aspas, espaço), e sem os
+# valores de exemplo do layout antigo quando o serviço que os usa está ligado.
+for k in "${SENHAS[@]}"; do
+  v="$(envget "$k")"
+  [[ -z "$v" || "$v" =~ ^[A-Za-z0-9._~+/=@:,-]+$ ]] \
+    || die "$k tem caractere que o compose interpretaria (\$ # aspas espaço). Troque o valor (no banco/app também, se já estiver em uso)."
+done
+[[ "$PERFIS" == *",onlyoffice,"* && "$(envget ONLYOFFICE_JWT_SECRET)" == "Strong_Password" ]] \
+  && die "ONLYOFFICE_JWT_SECRET é o valor de exemplo (Strong_Password): troque aqui e no app ONLYOFFICE do Nextcloud"
+[[ "$PERFIS" == *",collabora,"* && "$(envget CODE_ADMIN_PASS)" == "Strong_Password" ]] \
+  && die "CODE_ADMIN_PASS é o valor de exemplo (Strong_Password): é a senha do console admin do Collabora, troque"
 [[ "$PERFIS" == *",collabora,"* && "$(envget CODE_DOMAIN)" == "code.seudominio.com.br" ]] \
   && die "CODE_DOMAIN ainda é o valor de exemplo: edite o .env (ou tire collabora de COMPOSE_PROFILES)"
 
@@ -340,14 +364,14 @@ fi
 
 # --- 4. Layout antigo ainda rodando? -------------------------------------------
 PROJETO="$(envget COMPOSE_PROJECT_NAME)"; PROJETO="${PROJETO:-nextcloud}"
-OUTROS="$(docker ps --filter "label=com.docker.compose.project.working_dir=$PWD" \
+OUTROS="$(docker ps --filter "label=com.docker.compose.project.working_dir=$(pwd -P)" \
           --format '{{.Label "com.docker.compose.project"}}' | sort -u | grep -vx "$PROJETO" || true)"
 [[ -n "$OUTROS" ]] && die "há containers de outro projeto compose rodando nesta pasta ($OUTROS).
        Pare o stack antigo antes: dois stacks gravariam nos mesmos dados."
 # Containers com os nossos nomes criados por OUTRA pasta (ex.: o nextcloud-apache)
-for svc in app cron db cache; do
+for svc in app web cron db cache db-backup onlyoffice collabora; do
   DONO="$(docker ps -a --filter "name=^${PROJETO}-${svc}\$" --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -1)"
-  if [[ -n "$DONO" && "$DONO" != "$PWD" ]]; then
+  if [[ -n "$DONO" && "$DONO" != "$PWD" && "$DONO" != "$(pwd -P)" ]]; then
     die "o container ${PROJETO}-${svc} pertence ao projeto em $DONO.
        Rode 'docker compose down' LÁ antes (docs/MIGRACAO-APACHE.md), ou mude COMPOSE_PROJECT_NAME aqui."
   fi
@@ -360,16 +384,19 @@ for mp in $(envget NC_MOUNTPOINTS); do
 done
 
 # 5b. Pastas (create_host_path: false no compose exige que existam)
-garantir_pasta NC_HTML_DIR     "$(dir_html)"
-garantir_pasta NC_USERDATA_DIR "$(dir_userdata)"
-garantir_pasta NC_DB_DIR       "$(caminho NC_DB_DIR ./data/db)"
-garantir_pasta NC_BACKUP_DIR   "$(caminho NC_BACKUP_DIR ./data/backups)/db"
-garantir_pasta NC_FONTS_DIR    "$(caminho NC_FONTS_DIR ./local/fonts)"
+garantir_pasta NC_HTML_DIR     "$(dir_html)" 755
+garantir_pasta NC_USERDATA_DIR "$(dir_userdata)" 770
+garantir_pasta NC_DB_DIR       "$(caminho NC_DB_DIR ./data/db)" 750
+garantir_pasta NC_BACKUP_DIR   "$(caminho NC_BACKUP_DIR ./data/backups)/db" 777
+garantir_pasta NC_FONTS_DIR    "$(caminho NC_FONTS_DIR ./local/fonts)" 755
 if [[ "$PERFIS" == *",onlyoffice,"* ]]; then
   garantir_pasta NC_ONLYOFFICE_DIR "$(caminho NC_ONLYOFFICE_DIR ./data/onlyoffice)/document_data"
   garantir_pasta NC_ONLYOFFICE_DIR "$(caminho NC_ONLYOFFICE_DIR ./data/onlyoffice)/document_log"
 fi
 mkdir -p local
+# ./data fechada para outros usuários do host (os containers montam as subpastas direto e
+# não precisam atravessá-la). Protege, por exemplo, os dumps em data/backups.
+if [[ -d data && -O data ]]; then chmod 700 data; fi
 
 # 5c. Pasta em /mnt, /media ou /srv no sistema de arquivos da raiz: provável unidade não montada
 if [[ -z "$(envget NC_MOUNTPOINTS)" ]]; then

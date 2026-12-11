@@ -12,7 +12,7 @@ Referência de hardware: [REQUISITOS-HARDWARE.md](REQUISITOS-HARDWARE.md).
 | Pool do PHP-FPM dinâmico com teto explícito | `config/php-fpm/zz-nextcloud.conf` | O padrão do PHP (5 workers) é causa comum de 502/504 |
 | Reciclagem de workers (`pm.max_requests`) | idem | Contém vazamento de memória de extensões |
 | Slowlog do FPM no log do `app` | idem | Mostra onde a requisição lenta gasta tempo |
-| nginx serve estáticos, gzip, cache `immutable` | `config/nginx/nginx.conf` | CSS/JS/ícones não ocupam workers PHP |
+| nginx serve estáticos, gzip, cache `immutable` | `config/nginx/nginx.conf.template` | CSS/JS/ícones não ocupam workers PHP |
 | Redis para cache distribuído e **file locking** | compose | Locking no banco é gargalo e gera "file is locked" |
 | APCu, cron em container próprio, janela de manutenção | imagem / compose / `occ-config.sh` | Tarefas pesadas fora das requisições e de madrugada |
 | OPcache com revalidação a cada 60 s e JIT | `config/php/zz-nextcloud.ini` | Recomendações do manual de tuning |
@@ -26,12 +26,14 @@ docker stats --no-stream                                   # consumo por contain
 top; iostat -x 5; free -h                                  # CPU, disco (wa/%util), swap
 
 # Memória média por worker do FPM (o comando do manual, dentro do container)
-docker compose exec app sh -c "ps --no-headers -o rss -C php-fpm | awk '{s+=\$1;n++} END {print s/n/1024 \" MB por worker, \" n \" processos\"}'"
+# (a imagem não tem o ps do procps: lê direto do /proc)
+docker compose exec app sh -c 'for s in /proc/[0-9]*/status; do grep -q "^Name:.*php-fpm" "$s" 2>/dev/null && grep VmRSS "$s"; done | awk "{s+=\$2;n++} END {if (n) print s/n/1024 \" MB por worker, \" n \" processos\"}"'
 
 # Pool chegando no teto?
 docker compose logs app | grep -c 'reached pm.max_children'
 
-# Requisições lentas (com stack trace)
+# Requisições lentas: a linha "executing too slow" sempre aparece; o stack trace do PHP só
+# vem se o container tiver a capability SYS_PTRACE (sem ela, o log mostra "failed to ptrace")
 docker compose logs app | grep -A15 'executing too slow'
 
 # Banco: leituras do disco (reads) vs. total (read_requests)

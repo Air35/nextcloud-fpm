@@ -40,18 +40,23 @@ occ() { docker compose exec -T -u www-data app php occ "$@"; }
 
 if [[ $MANUTENCAO -eq 1 ]]; then
   occ maintenance:mode --on
-  trap 'occ maintenance:mode --off' EXIT
+  MANUT_TRAP='occ maintenance:mode --off'
+else
+  MANUT_TRAP=':'
 fi
 
 echo "Gerando $ARQ ..."
+# Grava num .tmp e só renomeia depois de validar: falha não deixa dump parcial com nome de bom.
+TMP="$ARQ.tmp"
+trap 'rm -f "$TMP"; '"$MANUT_TRAP" EXIT
 # As credenciais ficam dentro do container (variáveis MARIADB_*), não na linha de comando do host.
 docker compose exec -T db sh -c \
   'exec mariadb-dump -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" --single-transaction --routines --triggers --databases "$MARIADB_DATABASE"' \
-  | gzip > "$ARQ"
+  | gzip > "$TMP"
 
-# Dump vazio ou truncado = falha (o pipe não pega erro do mariadb-dump sozinho)
-gzip -t "$ARQ" || die "arquivo gzip inválido: $ARQ"
-zcat "$ARQ" | tail -n1 | grep -q 'Dump completed' || die "dump incompleto: $ARQ"
+gzip -t "$TMP" || die "arquivo gzip inválido"
+zcat "$TMP" | tail -n1 | grep -q 'Dump completed' || die "dump incompleto"
+mv "$TMP" "$ARQ"
 
 sha256sum "$ARQ" > "$ARQ.sha256"
 echo "OK: $ARQ ($(du -h "$ARQ" | cut -f1))"

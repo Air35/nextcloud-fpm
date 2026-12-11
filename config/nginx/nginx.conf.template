@@ -1,7 +1,10 @@
 # nginx na frente do PHP-FPM do Nextcloud (arquivo OFICIAL, versionado).
+# É um TEMPLATE: na subida, o entrypoint da imagem nginx troca ${NC_APP_HOST} pelo valor do
+# ambiente (só variáveis definidas no container são trocadas; $uri, $host etc. ficam) e grava
+# o resultado em /etc/nginx/nginx.conf.
 # Adaptado da configuração "root installation" do manual do Nextcloud 35 para Docker:
 #  - sem TLS (termina no NPM), escuta HTTP na porta 80 do container
-#  - upstream é o container "app" na porta 9000
+#  - upstream é o container <projeto>-app na porta 9000
 #  - redirecionamentos relativos (o nginx não conhece o domínio público nem a porta 443)
 #  - limite de upload e buffering ficam no NPM; aqui, sem limite e sem buffer em disco
 
@@ -36,8 +39,11 @@ http {
         default ", immutable";
     }
 
+    # Pelo nome ÚNICO do container (<COMPOSE_PROJECT_NAME>-app), não pelo alias "app": na
+    # rede do NPM pode haver outro stack com um serviço "app" e o DNS do Docker devolveria o
+    # container errado.
     upstream php-handler {
-        server app:9000;
+        server ${NC_APP_HOST}:9000;
     }
 
     server {

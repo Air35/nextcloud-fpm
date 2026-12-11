@@ -104,6 +104,9 @@ scripts/dump-db.sh --manutencao
 # para o apache (remove os containers, os dados ficam)
 docker compose exec -u www-data app php occ maintenance:mode --on
 docker compose down
+# os dois projetos têm o mesmo COMPOSE_PROJECT_NAME: daqui em diante, um "docker compose"
+# nesta pasta agiria sobre os containers do FPM. Desarma o compose do apache:
+mv .env .env.migrado-para-fpm
 
 # só no modo B: importa movendo data/ (rename) para o projeto fpm
 cd /opt/nextcloud-fpm
@@ -145,7 +148,7 @@ docker compose logs --tail 50 web app
 cd /opt/nextcloud-fpm && docker compose down
 # só no modo B: devolve os dados (rename, instantâneo)
 # sudo mv /opt/nextcloud-fpm/data /opt/nextcloud/data
-cd /opt/nextcloud && ./setup.sh
+cd /opt/nextcloud && mv .env.migrado-para-fpm .env && ./setup.sh
 # NPM no mesmo host: destino de volta para nextcloud-app:80
 ```
 

@@ -15,7 +15,8 @@ Regra deste projeto: **só séries LTS** e **só as que a versão do Nextcloud e
 
 ### Bancos suportados pelo Nextcloud 35
 
-MariaDB 10.11, 11.4, 11.8 e 12.3 (recomendado). Confira a tabela de novo a cada major do Nextcloud: ela muda.
+MariaDB 10.11, 11.4, 11.8 e 12.3. Qual delas é a "recomendada" muda com as revisões da página de requisitos:
+confira lá antes de escolher o destino, e de novo a cada major do Nextcloud.
 
 ## Ordem das atualizações
 
@@ -62,8 +63,9 @@ O script, em ordem:
 
 1. mostra a versão atual e a de destino, e recusa downgrade;
 2. dump lógico com modo de manutenção (`scripts/dump-db.sh --manutencao`);
-3. liga a manutenção, para `app`, `cron` e `db-backup`, e desliga o MariaDB com `innodb_fast_shutdown=0` (desligamento
-   completo, recomendado antes de upgrade de major);
+3. baixa a imagem nova antes de parar qualquer coisa (tag inválida não deixa o banco parado);
+   liga a manutenção, para `app`, `cron` e `db-backup`, e desliga o MariaDB com `innodb_fast_shutdown=0` (desligamento
+   completo, recomendado antes de upgrade de major), esperando até 15 min e conferindo "Shutdown complete" no log;
 4. copia a pasta do banco inteira para `NC_BACKUP_DIR/mariadb-<série>-<data>/` (e grava a tag antiga ao lado);
 5. troca `MARIADB_IMAGE_TAG` e sobe o banco; o `MARIADB_AUTO_UPGRADE=1` do compose roda o `mariadb-upgrade`;
 6. roda `mariadb-check --analyze` no banco do Nextcloud;
@@ -83,11 +85,11 @@ Duração típica: minutos para bancos de poucos GB; a cópia (passo 4) é o que
 
 ### Rollback
 
-Dentro da janela, com o problema identificado:
+Dentro da janela, com o problema identificado. Se o script parou no meio, o Nextcloud já está em manutenção e o
+`app` parado; senão, ligue a manutenção antes (`occ maintenance:mode --on`).
 
 ```bash
-docker compose exec -u www-data app php occ maintenance:mode --on
-docker compose stop app cron db-backup db
+docker compose stop -t 900 app cron db-backup db
 # devolver a pasta do banco (pelo container, os arquivos são do usuário mysql)
 COPIA=<NC_BACKUP_DIR>/mariadb-11.4-AAAAMMDD-HHMMSS
 docker compose run --rm --no-deps -v "$COPIA:/copia:ro" --entrypoint sh db \

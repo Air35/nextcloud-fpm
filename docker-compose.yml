@@ -58,6 +58,9 @@ services:
     image: mariadb:${MARIADB_IMAGE_TAG:-11.4}
     container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-db
     restart: unless-stopped
+    # Tempo para desligar limpo (flush do InnoDB). O padrão de 10 s do Docker mata o MariaDB
+    # no meio do desligamento em banco médio: o próximo start vira recuperação de queda.
+    stop_grace_period: 5m
     logging: *logging
     # Parâmetros recomendados pelo Nextcloud (READ-COMMITTED + binlog ROW).
     # O binlog expira em 7 dias para não encher o disco.
@@ -151,7 +154,14 @@ services:
     restart: unless-stopped
     logging: *logging
     depends_on:
-      - app
+      app:
+        condition: service_started
+        # Recriou o app (atualização)? Reinicia o nginx junto, para resolver o IP novo.
+        restart: true
+    environment:
+      NC_APP_HOST: ${COMPOSE_PROJECT_NAME:-nextcloud}-app
+      # O template vira /etc/nginx/nginx.conf (e não um arquivo em conf.d)
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
     ports:
       # HTTP para o proxy reverso. 127.0.0.1 = só no host (ver WEB_BIND no .env).
       # Com o docker-compose.override.yml (NPM em Docker) esta porta deixa de existir.
@@ -166,8 +176,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./config/nginx/nginx.conf
-        target: /etc/nginx/nginx.conf
+        source: ./config/nginx/nginx.conf.template
+        target: /etc/nginx/templates/nginx.conf.template
         read_only: true
     healthcheck:
       # Só o nginx (arquivo estático); a saúde do PHP aparece nos logs do app

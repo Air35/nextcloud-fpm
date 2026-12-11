@@ -57,6 +57,10 @@ cp scripts/apps.example.txt local/apps.txt && vi local/apps.txt
 scripts/occ-config.sh
 ```
 
+O `occ-config.sh` **força** pt_BR (`force_language` e `force_locale`): usuários não conseguem trocar o idioma da
+interface. Se a empresa tiver quem precise de outro idioma, remova essas duas linhas do script ou rode
+`occ config:system:delete force_language` (e `force_locale`).
+
 ## 6. Editor de documentos
 
 No Nextcloud, como admin:

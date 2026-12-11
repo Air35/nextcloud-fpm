@@ -61,7 +61,7 @@ ATUAL_V="$(sql 'SELECT VERSION()')"
 ATUAL="$(serie "$ATUAL_V")"
 ALVO="$(serie "$PARA")"
 TAG_ANTERIOR="$(envget MARIADB_IMAGE_TAG)"
-NC_V="$(occ status --output=json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["versionstring"])' 2>/dev/null || echo '?')"
+NC_V="$(occ status --output=json 2>/dev/null | grep -o '"versionstring":"[^"]*"' | cut -d'"' -f4 || true)"; NC_V="${NC_V:-?}"
 
 echo "MariaDB atual: $ATUAL_V (série $ATUAL). Destino: $PARA (série $ALVO). Nextcloud: $NC_V"
 [[ "$ATUAL" == "$ALVO" ]] && echo "Mesma série: atualização de manutenção (o procedimento é o mesmo, só mais rápido)."
@@ -80,6 +80,14 @@ fi
 BKP_DIR="$(caminho NC_BACKUP_DIR ./data/backups)"
 COPIA_DIR="$BKP_DIR/mariadb-$ATUAL-$(date +%Y%m%d-%H%M%S)"
 
+# --- 1b. Imagem nova baixada ANTES de parar qualquer coisa ----------------------------
+envset MARIADB_IMAGE_TAG "$PARA"
+if ! docker compose pull db; then
+  envset MARIADB_IMAGE_TAG "$TAG_ANTERIOR"
+  die "não consegui baixar mariadb:$PARA (tag existe?). Nada foi parado; MARIADB_IMAGE_TAG voltou para $TAG_ANTERIOR."
+fi
+envset MARIADB_IMAGE_TAG "$TAG_ANTERIOR"
+
 # --- 2. Dump --------------------------------------------------------------------
 scripts/dump-db.sh --manutencao
 
@@ -88,7 +96,11 @@ occ maintenance:mode --on
 trap 'echo "ATENÇÃO: o Nextcloud ficou em modo de manutenção. Depois de resolver: docker compose exec -u www-data app php occ maintenance:mode --off" >&2' ERR
 docker compose stop cron db-backup app
 sql 'SET GLOBAL innodb_fast_shutdown = 0'
-docker compose stop db
+# Desligamento completo pode levar minutos: sem o -t, o Docker mata em 10 s (banco "sujo")
+docker compose stop -t 900 db
+docker compose logs --tail 30 db 2>&1 | grep -q 'Shutdown complete' \
+  || die "o MariaDB não registrou 'Shutdown complete' (desligamento não foi limpo). Não vou copiar nem
+       atualizar sobre um banco nesse estado. Suba com ./setup.sh, confira os logs e tente de novo."
 
 # --- 4. Cópia da pasta do banco ---------------------------------------------------
 if [[ $COPIA -eq 1 ]]; then
@@ -106,7 +118,6 @@ fi
 
 # --- 5. Troca de versão ---------------------------------------------------------
 envset MARIADB_IMAGE_TAG "$PARA"
-docker compose pull db
 docker compose up -d db
 echo "Aguardando o MariaDB $PARA (MARIADB_AUTO_UPGRADE roda o mariadb-upgrade)..."
 for _ in $(seq 1 120); do
