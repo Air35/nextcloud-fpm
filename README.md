@@ -29,9 +29,10 @@ nextcloud-fpm/
 ├── docker-compose.override.yml.example   modelo: web/editores na rede do NPM
 ├── .env.example                          modelo de configuração
 ├── setup.sh                              prepara, valida e sobe a instância
-├── config/                               nginx.conf, pool do PHP-FPM e PHP (OPcache/JIT), valores do .env
+├── config/                               nginx, pool do PHP-FPM, PHP (OPcache/JIT) e blocos do NPM (config/npm)
 ├── scripts/
 │   ├── occ-config.sh                     ajustes de sistema via occ (idempotente)
+│   ├── npm-config.sh                     o que preencher no NPM para esta instância (e --testar)
 │   ├── dump-db.sh                        dump manual do banco (antes de atualizar)
 │   ├── atualizar-nextcloud.sh            sobe o Nextcloud um major por vez (ex.: 30 -> 35)
 │   ├── atualizar-mariadb.sh              troca a versão do MariaDB com cópia para rollback
@@ -80,7 +81,7 @@ para o Git.
 | [docs/SERVIDOR.md](docs/SERVIDOR.md) | Instalação nova, passo a passo, e as fontes extras |
 | [docs/ARMAZENAMENTO.md](docs/ARMAZENAMENTO.md) | Pastas de dados em unidades montadas (NFS, iSCSI, disco extra), permissões e travas |
 | [docs/MIGRACAO-APACHE.md](docs/MIGRACAO-APACHE.md) | Migrar uma instância do nextcloud-apache para cá (NPM no mesmo host ou em outro) |
-| [docs/PROXY-NPM.md](docs/PROXY-NPM.md) | Proxy Hosts do Nextcloud, OnlyOffice e Collabora no NPM |
+| [docs/PROXY-NPM.md](docs/PROXY-NPM.md) | Configurar o NPM para apontar para o FPM, campo por campo (mesmo host ou outro; vindo do apache) |
 | [docs/ATUALIZACAO.md](docs/ATUALIZACAO.md) | Trocar a versão do Nextcloud (um major por vez) e das outras imagens |
 | [docs/MARIADB-ATUALIZACAO.md](docs/MARIADB-ATUALIZACAO.md) | Plano de salto de versão (major) do MariaDB, com rollback |
 | [docs/BACKUP-RESTAURACAO.md](docs/BACKUP-RESTAURACAO.md) | O que é copiado, onde fica e como restaurar |

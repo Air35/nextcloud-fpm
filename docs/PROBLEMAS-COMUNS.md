@@ -62,7 +62,9 @@ Primeiro diagnóstico, sempre: `occ setupchecks` (lista todos os avisos do paine
 ### Aviso de `.well-known/caldav` / `carddav`
 
 - **Causa:** o proxy não redireciona as URLs de descoberta.
-- **Correção:** os `location = /.well-known/...` do [PROXY-NPM.md](PROXY-NPM.md).
+- **Correção:** no FPM quem responde é o nginx interno (`config/nginx/nginx.conf.template`). Se o aviso aparece,
+  o NPM está desviando esses caminhos: apague *Custom locations* ou `location` de `.well-known` herdados do apache
+  no Proxy Host ([PROXY-NPM.md](PROXY-NPM.md)).
 
 ### "CSRF check failed" / login volta para a tela de login
 

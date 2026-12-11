@@ -88,6 +88,9 @@ Copie também o que for local do apache e fizer sentido aqui: `local/apps.txt`, 
 
 ### 2. Decidir o NPM
 
+`scripts/npm-config.sh` mostra exatamente o que fica no Proxy Host depois da migração. Detalhes em
+[PROXY-NPM.md](PROXY-NPM.md), seção "Vindo do nextcloud-apache".
+
 | Cenário | No FPM | No NPM, na janela |
 | --- | --- | --- |
 | NPM em Docker **no mesmo host** | `cp docker-compose.override.yml.example docker-compose.override.yml` | Proxy Hosts: `nextcloud-app:80` → `nextcloud-web:80` (OnlyOffice e Collabora mantêm os nomes) |

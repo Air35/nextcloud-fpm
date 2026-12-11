@@ -18,6 +18,9 @@ Primeira versão, no padrão dos projetos atuais e com as mesmas variáveis do n
 - Scripts: `occ-config.sh`, `dump-db.sh`, `atualizar-nextcloud.sh`, `atualizar-mariadb.sh`
 - Docs: servidor, migração do apache, armazenamento, NPM (mesmo host ou outro), atualização, plano do MariaDB,
   backup, desempenho, problemas comuns, requisitos de hardware
+- `config/npm/` (blocos da aba Advanced do NPM para Nextcloud e editores) e `scripts/npm-config.sh`, que mostra
+  campo por campo o Proxy Host desta instância e testa a conexão de dentro do NPM; `docs/PROXY-NPM.md` reescrito
+  para o FPM (mesmo host, outro host, vindo do apache)
 
 ### Correções da auditoria independente
 - nginx: config virou template (`config/nginx/nginx.conf.template`); o upstream é o nome único do container
