@@ -1,0 +1,289 @@
+# nextcloud-fpm - arquivo OFICIAL (versionado). Não edite: personalizações vão no .env
+# ou no docker-compose.override.yml (ambos locais e ignorados pelo Git).
+#
+# Cada pasta de dados tem a sua variável no .env (NC_HTML_DIR, NC_USERDATA_DIR, NC_DB_DIR...),
+# para poder ficar em unidades montadas diferentes. Padrão: tudo em ./data.
+# "create_host_path: false": se a pasta não existir (unidade não montada), o container NÃO
+# sobe, em vez de o Docker criar uma pasta vazia e o serviço gravar no disco do sistema.
+# Nextcloud em PHP-FPM (nextcloud:*-fpm) com nginx na frente (serviço web).
+# Serviços opcionais por perfil (COMPOSE_PROFILES no .env): onlyoffice, collabora.
+#
+# Requer Docker Compose 2.24+.
+
+# Ambiente comum do app e do cron. O cron precisa das mesmas variáveis porque o
+# redis.config.php e o reverse-proxy.config.php da imagem leem getenv() a cada execução.
+x-nextcloud-env: &nextcloud-env
+  TZ: ${TZ:-America/Sao_Paulo}
+  # Instalação automática: só vale na PRIMEIRA subida (pasta de dados vazia).
+  NEXTCLOUD_ADMIN_USER: ${NC_ADMIN_USER:-admin}
+  NEXTCLOUD_ADMIN_PASSWORD: ${NC_ADMIN_PASS:?defina NC_ADMIN_PASS no .env (rode ./setup.sh)}
+  NEXTCLOUD_TRUSTED_DOMAINS: ${NC_DOMAIN:?defina NC_DOMAIN no .env}
+  NEXTCLOUD_INIT_HTACCESS: "true"
+  NEXTCLOUD_UPDATE: "0"
+  # Banco (na instalação; depois o config.php é que vale)
+  MYSQL_HOST: db
+  MYSQL_DATABASE: ${MARIADB_DATABASE:-nextcloud}
+  MYSQL_USER: ${MARIADB_USER:-nextcloud}
+  MYSQL_PASSWORD: ${MARIADB_PASSWORD:?defina MARIADB_PASSWORD no .env}
+  # Redis: cache distribuído e file locking (lido a cada requisição)
+  REDIS_HOST: cache
+  REDIS_HOST_PASSWORD: ${REDIS_PASSWORD:?defina REDIS_PASSWORD no .env}
+  # PHP / Apache
+  PHP_MEMORY_LIMIT: ${NC_PHP_MEMORY_LIMIT:-1024M}
+  PHP_UPLOAD_LIMIT: ${NC_PHP_UPLOAD_LIMIT:-16G}
+  PHP_OPCACHE_MEMORY_CONSUMPTION: ${NC_OPCACHE_MEMORY:-256}
+  # Lidos pelo config/php/zz-nextcloud.ini e pelo config/php-fpm/zz-nextcloud.conf
+  PHP_OPCACHE_INTERNED: ${NC_OPCACHE_INTERNED:-32}
+  PHP_OPCACHE_JIT: ${NC_OPCACHE_JIT:-1255}
+  FPM_MAX_CHILDREN: ${FPM_MAX_CHILDREN:-64}
+  FPM_START_SERVERS: ${FPM_START_SERVERS:-12}
+  FPM_MIN_SPARE: ${FPM_MIN_SPARE:-8}
+  FPM_MAX_SPARE: ${FPM_MAX_SPARE:-24}
+  FPM_MAX_REQUESTS: ${FPM_MAX_REQUESTS:-500}
+  FPM_SLOWLOG_TIMEOUT: ${FPM_SLOWLOG_TIMEOUT:-10s}
+  # Proxy reverso (NPM). Lidos a cada requisição pelo reverse-proxy.config.php.
+  TRUSTED_PROXIES: ${NC_TRUSTED_PROXIES:-172.16.0.0/12}
+  OVERWRITEHOST: ${NC_DOMAIN}
+  OVERWRITEPROTOCOL: https
+  OVERWRITECLIURL: https://${NC_DOMAIN}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: mariadb:${MARIADB_IMAGE_TAG:-11.4}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-db
+    restart: unless-stopped
+    logging: *logging
+    # Parâmetros recomendados pelo Nextcloud (READ-COMMITTED + binlog ROW).
+    # O binlog expira em 7 dias para não encher o disco.
+    command:
+      - --transaction-isolation=READ-COMMITTED
+      - --log-bin=binlog
+      - --binlog-format=ROW
+      - --binlog-expire-logs-seconds=604800
+      - --innodb-buffer-pool-size=${MARIADB_INNODB_BUFFER_POOL:-1G}
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      # Só valem na PRIMEIRA inicialização do banco (pasta vazia).
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?defina MARIADB_ROOT_PASSWORD no .env}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-nextcloud}
+      MARIADB_USER: ${MARIADB_USER:-nextcloud}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+      # Atualiza as tabelas de sistema ao trocar a versão do MariaDB.
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - type: bind
+        source: ${NC_DB_DIR:-./data/db}
+        target: /var/lib/mysql
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  cache:
+    image: redis:${REDIS_IMAGE_TAG:-7.4-alpine}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-cache
+    restart: unless-stopped
+    logging: *logging
+    # Sem persistência: cache e locks do Nextcloud são descartáveis, e um dump.rdb
+    # de versão mais nova impediria o Redis de subir depois de um downgrade de tag.
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    image: nextcloud:${NC_IMAGE_TAG:?defina NC_IMAGE_TAG no .env}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-app
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    # Sem porta publicada: só o nginx (serviço web) fala com o FPM, na porta 9000 interna.
+    environment: *nextcloud-env
+    volumes:
+      - type: bind
+        source: ${NC_HTML_DIR:-./data/nextcloud}
+        target: /var/www/html
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NC_USERDATA_DIR:-./data/nextcloud/data}
+        target: /var/www/html/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config/php/zz-nextcloud.ini
+        target: /usr/local/etc/php/conf.d/zz-nextcloud.ini
+        read_only: true
+      - type: bind
+        source: ./config/php-fpm/zz-nextcloud.conf
+        target: /usr/local/etc/php-fpm.d/zz-nextcloud.conf
+        read_only: true
+
+  # nginx: serve os estáticos direto e repassa o PHP para o app:9000.
+  web:
+    image: nginx:${NGINX_IMAGE_TAG:-1.28-alpine}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-web
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      - app
+    ports:
+      # HTTP para o proxy reverso. 127.0.0.1 = só no host (ver WEB_BIND no .env).
+      # Com o docker-compose.override.yml (NPM em Docker) esta porta deixa de existir.
+      - "${WEB_BIND:-127.0.0.1}:${NC_HTTP_PORT:-8080}:80"
+    volumes:
+      # Só o código (estáticos), somente leitura. A pasta de arquivos dos usuários não
+      # é montada aqui: o nginx nunca serve arquivos de usuário diretamente.
+      - type: bind
+        source: ${NC_HTML_DIR:-./data/nextcloud}
+        target: /var/www/html
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config/nginx/nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+    healthcheck:
+      # Só o nginx (arquivo estático); a saúde do PHP aparece nos logs do app
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/robots.txt >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  cron:
+    image: nextcloud:${NC_IMAGE_TAG}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-cron
+    restart: unless-stopped
+    logging: *logging
+    entrypoint: /cron.sh
+    depends_on:
+      - app
+    environment: *nextcloud-env
+    volumes:
+      - type: bind
+        source: ${NC_HTML_DIR:-./data/nextcloud}
+        target: /var/www/html
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NC_USERDATA_DIR:-./data/nextcloud/data}
+        target: /var/www/html/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config/php/zz-nextcloud.ini
+        target: /usr/local/etc/php/conf.d/zz-nextcloud.ini
+        read_only: true
+
+  # Dump lógico diário do banco, com retenção (restauração em docs/BACKUP-RESTAURACAO.md).
+  # Fica em ${NC_BACKUP_DIR}/db; idealmente numa unidade diferente da do banco.
+  db-backup:
+    image: nfrastack/db-backup:${DBBACKUP_IMAGE_TAG:-4.9.0}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-db-backup
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      MODE: AUTO
+      DB01_TYPE: mysql
+      DB01_HOST: db
+      DB01_NAME: ${MARIADB_DATABASE:-nextcloud}
+      DB01_USER: root
+      DB01_PASS: ${MARIADB_ROOT_PASSWORD}
+      DB01_BACKUP_BEGIN: ${DBBACKUP_BEGIN:-0300}
+      DB01_CLEANUP_TIME: ${DBBACKUP_CLEANUP_MIN:-10080}
+    volumes:
+      - type: bind
+        source: ${NC_BACKUP_DIR:-./data/backups}/db
+        target: /backup
+        bind:
+          create_host_path: false
+
+  # --- Opcionais -----------------------------------------------------------------
+
+  onlyoffice:
+    image: onlyoffice/documentserver:${ONLYOFFICE_IMAGE_TAG:-latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-onlyoffice
+    restart: unless-stopped
+    profiles: [onlyoffice]
+    logging: *logging
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${ONLYOFFICE_HTTP_PORT:-8081}:80"
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?defina ONLYOFFICE_JWT_SECRET no .env}
+    volumes:
+      - type: bind
+        source: ${NC_ONLYOFFICE_DIR:-./data/onlyoffice}/document_data
+        target: /var/www/onlyoffice/Data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NC_ONLYOFFICE_DIR:-./data/onlyoffice}/document_log
+        target: /var/log/onlyoffice
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NC_FONTS_DIR:-./local/fonts}
+        target: /usr/share/fonts/truetype/custom_fonts
+        read_only: true
+        bind:
+          create_host_path: false
+
+  collabora:
+    image: collabora/code:${COLLABORA_IMAGE_TAG:-latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-nextcloud}-collabora
+    restart: unless-stopped
+    profiles: [collabora]
+    logging: *logging
+    cap_add:
+      - MKNOD
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${COLLABORA_HTTP_PORT:-9980}:9980"
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      username: ${CODE_ADMIN_USER:-admin}
+      password: ${CODE_ADMIN_PASS:?defina CODE_ADMIN_PASS no .env}
+      server_name: ${CODE_DOMAIN:?defina CODE_DOMAIN no .env}
+      aliasgroup1: https://${NC_DOMAIN}:443
+      dictionaries: ${CODE_DICTIONARIES:-pt_BR}
+      # TLS termina no NPM
+      extra_params: --o:ssl.enable=false --o:ssl.termination=true
+    volumes:
+      - type: bind
+        source: ${NC_FONTS_DIR:-./local/fonts}
+        target: /usr/share/fonts/truetype/custom_fonts
+        read_only: true
+        bind:
+          create_host_path: false

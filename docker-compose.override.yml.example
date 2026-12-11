@@ -1,0 +1,44 @@
+# docker-compose.override.yml.example  (OFICIAL, versionado)
+#
+# Use quando o Nginx Proxy Manager roda em Docker NESTE MESMO servidor.
+# O web (nginx), o OnlyOffice e o Collabora deixam de publicar porta no host e entram na rede
+# Docker do NPM. No NPM, os Proxy Hosts apontam para (prefixo padrão "nextcloud"):
+#   Nextcloud  : nextcloud-web:80          (http)
+#   OnlyOffice : nextcloud-onlyoffice:80   (http, se o perfil estiver ativo)
+#   Collabora  : nextcloud-collabora:9980  (http, se o perfil estiver ativo; ligar Websockets)
+#
+# Ativar (na pasta do projeto):
+#   cp docker-compose.override.yml.example docker-compose.override.yml
+#   ./setup.sh          (ou docker compose up -d)
+#
+# O docker compose carrega o docker-compose.override.yml automaticamente.
+# Ele é LOCAL (está no .gitignore): personalize à vontade, um git pull nunca o sobrescreve.
+# Desativar: apague o docker-compose.override.yml e rode docker compose up -d.
+#
+# Requer Docker Compose 2.24+ (tag !reset).
+
+services:
+  web:
+    ports: !reset []
+    networks:
+      - default        # app:9000
+      - proxy_network  # NPM -> web:80
+
+  onlyoffice:
+    ports: !reset []
+    networks:
+      - default
+      - proxy_network
+
+  collabora:
+    ports: !reset []
+    networks:
+      - default
+      - proxy_network
+
+networks:
+  proxy_network:
+    # Rede já existente, criada pelo NPM (ou: docker network create proxy_network).
+    # Se a rede do seu NPM tiver outro nome, defina PROXY_NETWORK no .env.
+    name: ${PROXY_NETWORK:-proxy_network}
+    external: true

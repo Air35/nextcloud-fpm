@@ -1,0 +1,12 @@
+# Modelo da lista de apps do scripts/occ-config.sh.
+# Copie para local/apps.txt (local, ignorado pelo Git) e ajuste:
+#   cp scripts/apps.example.txt local/apps.txt
+# Um app por linha, pelo id da loja (apps.nextcloud.com). "#" comenta.
+
+calendar
+contacts
+tasks
+groupfolders
+# Escolha UM editor, conforme o perfil ativo no .env:
+# onlyoffice
+# richdocuments

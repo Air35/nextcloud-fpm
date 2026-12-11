@@ -1,0 +1,31 @@
+# =============================================================================
+#  VERSIONADO (estrutura/código):
+#    docker-compose.yml, docker-compose.override.yml.example, .env.example,
+#    setup.sh, scripts/, config/, docs/, README.md, CHANGELOG.md, .gitignore
+#
+#  LOCAL da instância, NUNCA vai para o Git (repositório PÚBLICO):
+# =============================================================================
+
+# Configuração da instância (senhas, domínio)
+.env
+.env.*
+!.env.example
+
+# Override local do compose (rede do NPM, portas etc.)
+docker-compose.override.yml
+compose.override.yml
+
+# Dados (padrão NC_DATA=./data): arquivos, banco, dumps, OnlyOffice
+/data/
+
+# Pasta livre da instância: fontes, lista de apps, anotações
+/local/
+
+# Qualquer artefato sensível solto na pasta do projeto
+*.sql
+*.sql.gz
+*.key
+*.crt
+*.pem
+*.bak
+*.log
