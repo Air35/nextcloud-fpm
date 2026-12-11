@@ -19,23 +19,46 @@ mesmo banco sem upgrade. Por isso a migração é trocar o "motor", com a instâ
 **Pré-requisito:** a instância apache **atualizada e estável** (não migre no meio da escada 30 → 35) e
 `NC_IMAGE_TAG` fixado em versão exata (`35.0.3-apache`, não `35-apache`).
 
-## Duas formas
+## Os dados nunca são copiados
 
-| | A. Dados ficam onde estão (recomendado) | B. Dados vêm para a pasta do FPM |
+Instâncias de clientes passam de 2 TB: copiar não é opção. O `--importar-apache` tem dois modos, e nenhum copia
+arquivo:
+
+| | A. Apontar (padrão) | B. Mover (`--mover-dados`) |
 | --- | --- | --- |
-| Como | O `.env` do FPM aponta para as pastas do projeto apache | Mover as pastas e usar caminhos do FPM |
-| Janela | Minutos | Proporcional ao volume (cópia) |
-| Rollback | Subir o apache de novo | Mover de volta |
+| O que faz | O `.env` do FPM aponta para as pastas do projeto apache (caminho absoluto) | `mv` da pasta `data/` do apache para a do FPM: um **rename**, instantâneo para qualquer tamanho |
+| Condição | Nenhuma | Projeto FPM no **mesmo sistema de arquivos** do apache (o script confere e recusa se não for) |
+| Janela | Minutos | Minutos |
+| Rollback | Subir o apache de novo | `mv` de volta (instantâneo) e subir o apache |
 | Depois | A pasta do projeto apache **não pode ser apagada** (tem os dados) | Projeto apache pode ser arquivado |
+| Precisa de root | Não | Sim (`sudo`): os arquivos são do `www-data` e do `mysql` |
 
-Se as pastas de dados já estão em unidades montadas (`NC_*_DIR` absolutos), A e B são a mesma coisa: só os caminhos
-relativos importam.
+Pastas em **caminho absoluto** (unidades montadas, `NC_*_DIR=/mnt/...`) não se movem em nenhum dos modos: o FPM
+recebe o mesmo caminho e pronto. Só as pastas relativas dentro de `data/` participam do `mv`. As fontes
+(`local/fonts`, pequenas) são copiadas.
+
+### Por que o script recusa mover entre sistemas de arquivos
+
+Entre sistemas de arquivos diferentes, o `mv` não renomeia: copia tudo e apaga a origem, horas para 2 TB e com a
+instância parada. O `setup.sh` compara o dispositivo das duas pastas (`stat -c %d`) e para antes. Nesse caso:
+
+- use o modo A (apontar); ou
+- crie o projeto FPM no mesmo sistema de arquivos do apache (ex.: `/opt/nextcloud-fpm` ao lado de `/opt/nextcloud`);
+- ou, se os dados já estão numa unidade própria (disco, LVM, dataset ZFS), **remonte a unidade** no lugar novo em
+  vez de mover arquivos: ajuste o ponto de montagem no fstab (ou `zfs set mountpoint=`), monte e use o modo A com
+  `NC_*_DIR` absolutos apontando para lá.
+
+Também recusa quando há uma unidade montada **dentro** de `data/` (ex.: `data/nextcloud/data` montado de um NAS):
+mover o diretório pai deixaria a montagem para trás. Ajuste o fstab para o caminho novo ou use o modo A.
 
 ## Passo a passo (forma A)
 
 Exemplo: projeto apache em `/opt/nextcloud`, FPM em `/opt/nextcloud-fpm`.
 
 ### 1. Preparar (sem parada)
+
+Os exemplos usam o modo A. No modo B, a importação é feita **na janela** (passo 3), porque o `mv` exige o apache
+derrubado.
 
 ```bash
 cd /opt/nextcloud
@@ -82,12 +105,18 @@ scripts/dump-db.sh --manutencao
 docker compose exec -u www-data app php occ maintenance:mode --on
 docker compose down
 
-# sobe o FPM
+# só no modo B: importa movendo data/ (rename) para o projeto fpm
 cd /opt/nextcloud-fpm
+# sudo ./setup.sh --importar-apache /opt/nextcloud --mover-dados
+
+# sobe o FPM
 ./setup.sh
 docker compose ps
 docker compose exec -u www-data app php occ maintenance:mode --off
 ```
+
+No modo B, o `--mover-dados` confere de novo que não sobrou container do apache, que é o mesmo sistema de arquivos
+e que não há montagem dentro de `data/`; só então faz o `mv` e imprime o comando de rollback.
 
 O `setup.sh` do FPM recusa subir enquanto existirem containers `nextcloud-*` criados pela pasta do apache; por isso o
 `docker compose down` lá, e não só `stop`.
@@ -114,6 +143,8 @@ docker compose logs --tail 50 web app
 
 ```bash
 cd /opt/nextcloud-fpm && docker compose down
+# só no modo B: devolve os dados (rename, instantâneo)
+# sudo mv /opt/nextcloud-fpm/data /opt/nextcloud/data
 cd /opt/nextcloud && ./setup.sh
 # NPM no mesmo host: destino de volta para nextcloud-app:80
 ```
@@ -124,19 +155,9 @@ Funciona porque nada foi convertido: mesma versão, mesmas pastas, mesmo banco.
 
 - Ajuste `FPM_*` com as medições de [DESEMPENHO.md](DESEMPENHO.md) (o FPM costuma comportar mais workers que o
   Apache com a mesma RAM, porque o nginx serve os estáticos).
-- **Não apague** `/opt/nextcloud`: na forma A, os dados estão lá. Para desacoplar, forma B abaixo.
-
-## Forma B: trazer os dados para a pasta do FPM
-
-Com o apache parado (passo 3, até o `docker compose down`):
-
-```bash
-sudo rsync -aHAX /opt/nextcloud/data/ /opt/nextcloud-fpm/data/
-```
-
-No `.env` do FPM, volte as pastas que eram relativas no apache para os padrões (`./data/nextcloud`,
-`./data/nextcloud/data`, `./data/db`, `./data/backups`, `./data/onlyoffice`) e siga do `./setup.sh`. Confira tamanho
-e o `.ocdata` antes de subir. Guarde a cópia antiga até validar.
+- Modo A: **não apague** `/opt/nextcloud`, os dados estão lá. Para desacoplar depois, com a instância parada:
+  `docker compose down`, `sudo mv /opt/nextcloud/data /opt/nextcloud-fpm/data` (mesmo sistema de arquivos), troque
+  no `.env` do FPM os caminhos absolutos `/opt/nextcloud/data/...` por `./data/...` e `./setup.sh`.
 
 ## Problemas típicos da migração
 
@@ -146,6 +167,8 @@ e o `.ocdata` antes de subir. Guarde a cópia antiga até validar.
 | `setup.sh`: container pertence ao projeto em /opt/nextcloud | Containers do apache ainda criados | `docker compose down` no apache |
 | `setup.sh`: NC_IMAGE_TAG pula versões / mais antigo | Tag do apache era `35-apache` e a versão real é outra | Fixe a versão exata no apache antes de importar |
 | Página sem estilo | `web` sem o mesmo `NC_HTML_DIR` | Ver [PROBLEMAS-COMUNS.md](PROBLEMAS-COMUNS.md) |
+| `--mover-dados`: sistemas de arquivos diferentes | Mover viraria cópia | Modo A, ou projeto no mesmo sistema de arquivos, ou remontar a unidade |
+| `--mover-dados`: não consegui mover (permissão) | Arquivos do `www-data`/`mysql` | `sudo ./setup.sh --importar-apache ... --mover-dados` |
 | Aviso de proxy reverso | NPM em outro host fora de `NC_TRUSTED_PROXIES` | Acrescente o IP do NPM |
 
 ## Fontes

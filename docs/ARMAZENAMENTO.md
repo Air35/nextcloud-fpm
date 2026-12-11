@@ -98,12 +98,26 @@ Datasets separados por tipo de dado: `recordsize=1M` para `NC_USERDATA_DIR`, `re
 
 ## Mudar a pasta de arquivos de uma instância existente
 
-Como o container sempre vê `/var/www/html/data`, mudar de disco não exige mexer no `config.php` nem no banco:
+Como o container sempre vê `/var/www/html/data`, mudar de lugar não exige mexer no `config.php` nem no banco.
+Do mais rápido para o mais lento, sem copiar quando der:
+
+1. **Mesmo sistema de arquivos:** `sudo mv <pasta antiga> <pasta nova>` é um rename, instantâneo para qualquer
+   tamanho. Confira antes com `stat -c %d` nas duas pastas (mesmo número = mesmo sistema de arquivos).
+2. **A pasta já é uma unidade própria** (disco, LVM, dataset ZFS, export NFS): não mova arquivos, **remonte** a
+   unidade no caminho novo (fstab ou `zfs set mountpoint=`) e aponte a variável.
+3. **Disco novo de verdade:** aí é cópia, com `rsync`, como abaixo. Para volumes grandes, faça uma primeira passada
+   com a instância no ar e só a última (diferencial, rápida) na janela de manutenção.
+
+Cópia (caso 3):
 
 ```bash
+# 1a passada com a instância no ar (copia o grosso)
+sudo rsync -aHAX --info=progress2 <pasta antiga>/ /mnt/nc-arquivos/data/
+# janela
 docker compose exec -u www-data app php occ maintenance:mode --on
 docker compose stop app cron
-sudo rsync -aHAX --info=progress2 <pasta antiga>/ /mnt/nc-arquivos/data/
+# passada final, só o que mudou (rápida)
+sudo rsync -aHAX --delete --info=progress2 <pasta antiga>/ /mnt/nc-arquivos/data/
 # confira: mesmo tamanho, .ocdata presente, dono 33
 vi .env      # NC_USERDATA_DIR=/mnt/nc-arquivos/data, NC_MOUNTPOINTS=/mnt/nc-arquivos
 ./setup.sh

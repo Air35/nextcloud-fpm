@@ -7,9 +7,13 @@
 #
 #  1a execução: cria o .env e para, para você revisar domínio e opções.
 #    - Instalação nova: senhas aleatórias.
-#    - Migração do nextcloud-apache (--importar-apache PASTA): copia o .env de lá,
-#      troca a imagem para a variante -fpm DA MESMA VERSÃO e aponta as pastas de dados
-#      para as do projeto apache (caminhos absolutos). Ver docs/MIGRACAO-APACHE.md.
+#    - Migração do nextcloud-apache (--importar-apache PASTA): copia o .env de lá e
+#      troca a imagem para a variante -fpm DA MESMA VERSÃO. Os dados NUNCA são copiados:
+#        padrão          aponta as pastas para as do projeto apache (caminhos absolutos)
+#        --mover-dados   move (rename) a pasta data/ do apache para cá. Instantâneo no
+#                        mesmo sistema de arquivos, qualquer que seja o tamanho; recusa
+#                        se fosse virar cópia (sistemas de arquivos diferentes).
+#      Ver docs/MIGRACAO-APACHE.md.
 #  Depois: valida o .env, confere a versão e as pastas, e roda docker compose up -d.
 #
 #  Pode ser rodado de novo a qualquer momento (ex.: depois de um git pull): acrescenta ao
@@ -26,7 +30,8 @@
 #  Uso:
 #    ./setup.sh               prepara e sobe
 #    ./setup.sh --nao-subir   só prepara e valida (não roda o up)
-#    ./setup.sh --importar-apache /opt/nextcloud   migra do projeto nextcloud-apache
+#    ./setup.sh --importar-apache /opt/nextcloud                 migra apontando as pastas
+#    ./setup.sh --importar-apache /opt/nextcloud --mover-dados   migra movendo data/ para cá
 #    ./setup.sh -h            ajuda
 # =============================================================================
 set -euo pipefail
@@ -35,6 +40,7 @@ umask 077
 
 SUBIR=1
 IMPORTAR=""
+MOVER=0
 CARIMBO="$(date +%Y%m%d-%H%M%S)"
 EXEMPLO_DOMINIO="drive.seudominio.com.br"
 
@@ -46,7 +52,7 @@ SENHAS=(NC_ADMIN_PASS MARIADB_PASSWORD MARIADB_ROOT_PASSWORD REDIS_PASSWORD ONLY
 # =============================================================================
 die()   { echo "ERRO: $*" >&2; exit 1; }
 aviso() { echo "AVISO: $*" >&2; }
-uso()   { sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+uso()   { sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 # Senha alfanumérica (sem caracteres que o compose interpretaria no .env, como $)
 rand() { local s; s=$(LC_ALL=C tr -dc 'A-Za-z0-9' < <(head -c 4096 /dev/urandom)); echo "${s:0:$1}"; }
@@ -136,6 +142,43 @@ e rode ./setup.sh de novo.
 EOF
 }
 
+# --mover-dados: rename de <apache>/data para ./data. Nunca copia.
+mover_data() {
+  local origem="$1" dev_o dev_d ativos
+  [[ -d "$origem/data" ]] || die "não há $origem/data para mover (as pastas são todas absolutas? então não há o que mover)"
+  if [[ -e data ]] && [[ -n "$(ls -A data 2>/dev/null)" ]]; then
+    die "já existe ./data com conteúdo aqui: não vou misturar. Mova-o de lugar ou use o modo padrão (apontar)."
+  fi
+  rmdir data 2>/dev/null || true
+
+  # O stack apache precisa estar DERRUBADO (containers removidos), não só parado
+  ativos="$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$origem" --format '{{.Names}}' | tr '\n' ' ')"
+  [[ -z "$ativos" ]] || die "ainda existem containers do projeto apache ($ativos). Rode 'docker compose down' em $origem antes."
+
+  # Mesmo sistema de arquivos = rename (instantâneo). Diferente = o mv copiaria tudo: recusa.
+  dev_o="$(stat -c %d "$origem/data")"
+  dev_d="$(stat -c %d "$PWD")"
+  if [[ "$dev_o" != "$dev_d" ]]; then
+    die "$origem/data e $PWD estão em sistemas de arquivos diferentes: mover seria uma CÓPIA de todos os dados.
+       Use o modo padrão (sem --mover-dados, aponta as pastas), ou ponha o projeto fpm no mesmo
+       sistema de arquivos, ou remonte a unidade no novo lugar (docs/MIGRACAO-APACHE.md)."
+  fi
+
+  # Dentro de data/ pode haver ponto de montagem (ex.: unidade montada em data/nextcloud/data):
+  # mover o diretório pai deixaria a montagem para trás. Recusa.
+  if findmnt -rn -o TARGET 2>/dev/null | grep -q "^$origem/data/"; then
+    die "há unidades montadas dentro de $origem/data ($(findmnt -rn -o TARGET | grep "^$origem/data/" | tr '\n' ' ')).
+       Desmonte e ajuste o fstab para o novo caminho, ou use o modo padrão (apontar)."
+  fi
+
+  if ! mv "$origem/data" ./data 2>/dev/null; then
+    die "não consegui mover $origem/data (permissão: os arquivos são do www-data e do mysql).
+       Rode com sudo: sudo ./setup.sh --importar-apache $origem --mover-dados"
+  fi
+  echo "Movido (rename, sem cópia): $origem/data -> $PWD/data"
+  echo "  Rollback: mv $PWD/data $origem/data"
+}
+
 # Migração do nextcloud-apache: mesmas variáveis, imagem -fpm da mesma versão, pastas de lá.
 importar_apache() {
   local origem="$1" ae k v tag
@@ -150,12 +193,25 @@ importar_apache() {
     if [[ -n "$v" ]]; then envset "$k" "$v"; fi
   done < <(grep -oE '^[A-Z0-9_]+=' .env.example | tr -d '=')
 
-  # Pastas: as MESMAS do projeto apache, em caminho absoluto (os dados não se movem)
+  # Pastas. Absolutas (unidades montadas): ficam como estão, nos dois modos.
+  # Relativas dentro de data/: com --mover-dados, a pasta data/ inteira vem para cá num
+  # rename e o caminho relativo se mantém; sem ele, apontam para lá em caminho absoluto.
   local -A padrao=([NC_HTML_DIR]=./data/nextcloud [NC_USERDATA_DIR]=./data/nextcloud/data [NC_DB_DIR]=./data/db
                    [NC_BACKUP_DIR]=./data/backups [NC_ONLYOFFICE_DIR]=./data/onlyoffice [NC_FONTS_DIR]=./local/fonts)
+  [[ $MOVER -eq 1 ]] && mover_data "$origem"
   for k in "${!padrao[@]}"; do
     v="$(envget "$k" "$ae")"; v="${v:-${padrao[$k]}}"
-    [[ "$v" == /* ]] || v="$origem/${v#./}"
+    if [[ "$v" == /* ]]; then
+      :
+    elif [[ $MOVER -eq 1 && "${v#./}" == data/* ]]; then
+      v="./${v#./}"
+    elif [[ $MOVER -eq 1 && "${v#./}" == local/* ]]; then
+      # Pequeno (fontes): copiado, o original fica no apache
+      if [[ -d "$origem/${v#./}" ]]; then mkdir -p "$(dirname "${v#./}")" && cp -a "$origem/${v#./}" "./${v#./}"; fi
+      v="./${v#./}"
+    else
+      v="$origem/${v#./}"
+    fi
     envset "$k" "${v%/}"
   done
 
@@ -173,14 +229,14 @@ Criado .env a partir de $ae.
   Imagem ............ $(envget NC_IMAGE_TAG)   (mesma versão, variante fpm)
   Domínio ........... $(envget NC_DOMAIN)
   Perfis ............ $(envget COMPOSE_PROFILES)
-  Pastas de dados ... as do projeto apache:
+  Pastas de dados ... $( [[ $MOVER -eq 1 ]] && echo "movidas para cá (data/ do apache, por rename)" || echo "as do projeto apache (apontadas, nada movido)"):
     NC_HTML_DIR      = $(envget NC_HTML_DIR)
     NC_USERDATA_DIR  = $(envget NC_USERDATA_DIR)
     NC_DB_DIR        = $(envget NC_DB_DIR)
     NC_BACKUP_DIR    = $(envget NC_BACKUP_DIR)
 
-Siga docs/MIGRACAO-APACHE.md: pare o stack apache (docker compose down LÁ) antes de
-rodar ./setup.sh de novo AQUI.
+Siga docs/MIGRACAO-APACHE.md: o stack apache precisa estar derrubado (docker compose
+down LÁ) antes de rodar ./setup.sh de novo AQUI.
 FIM
 }
 
@@ -191,6 +247,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --nao-subir) SUBIR=0; shift ;;
     --importar-apache) IMPORTAR="${2:?informe a pasta do projeto nextcloud-apache}"; shift 2 ;;
+    --mover-dados) MOVER=1; shift ;;
     -h|--help)   uso; exit 0 ;;
     *) die "parâmetro desconhecido: $1 (use -h para ajuda)" ;;
   esac
@@ -201,12 +258,19 @@ done
 verificar_docker
 
 # --- 1. .env -------------------------------------------------------------------
+[[ $MOVER -eq 1 && -z "$IMPORTAR" ]] && die "--mover-dados só junto com --importar-apache"
 [[ -n "$IMPORTAR" && -f .env ]] && die "já existe .env aqui: --importar-apache só na primeira execução (apague o .env para refazer)"
 if [[ ! -f .env ]]; then
   cp .env.example .env
   chmod 600 .env
   if [[ -n "$IMPORTAR" ]]; then
+    # Se a importação parar no meio, não deixa um .env pela metade
+    IMPORT_OK=0
+    trap '[[ $IMPORT_OK -eq 1 ]] || rm -f .env' EXIT
     importar_apache "$IMPORTAR"
+    IMPORT_OK=1
+    # Rodado com sudo (necessário para mover): o .env volta a ser de quem chamou
+    if [[ -n "${SUDO_USER:-}" ]]; then chown "$SUDO_USER:" .env; fi
     exit 0
   fi
   VERSAO="$(versao_instalada)"
